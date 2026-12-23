@@ -43,9 +43,9 @@ ThemeData _buildTheme(Brightness brightness) {
     colorScheme: scheme,
     scaffoldBackgroundColor: Colors.black,
     textTheme: Typography.material2021().white.apply(
-          bodyColor: Colors.white,
-          displayColor: Colors.white,
-        ),
+      bodyColor: Colors.white,
+      displayColor: Colors.white,
+    ),
   );
 }
 
@@ -60,32 +60,32 @@ enum DetectorState {
 
 extension on DetectorState {
   String get label => switch (this) {
-        DetectorState.starting => 'Starting…',
-        DetectorState.clear => 'Clear',
-        DetectorState.alert => 'Alert!',
-        DetectorState.unsupported => 'Detection not supported on web',
-        DetectorState.permissionDenied =>
-          'Camera access is off. Allow it in Settings.',
-        DetectorState.failed => 'Camera or model failed',
-      };
+    DetectorState.starting => 'Starting…',
+    DetectorState.clear => 'Clear',
+    DetectorState.alert => 'Alert!',
+    DetectorState.unsupported => 'Detection not supported on web',
+    DetectorState.permissionDenied =>
+      'Camera access is off. Allow it in Settings.',
+    DetectorState.failed => 'Camera or model failed',
+  };
 
   IconData get icon => switch (this) {
-        DetectorState.starting => Icons.hourglass_top_rounded,
-        DetectorState.clear => Icons.check_circle_rounded,
-        DetectorState.alert => Icons.warning_amber_rounded,
-        DetectorState.unsupported => Icons.web_asset_off_rounded,
-        DetectorState.permissionDenied => Icons.no_photography_rounded,
-        DetectorState.failed => Icons.videocam_off_rounded,
-      };
+    DetectorState.starting => Icons.hourglass_top_rounded,
+    DetectorState.clear => Icons.check_circle_rounded,
+    DetectorState.alert => Icons.warning_amber_rounded,
+    DetectorState.unsupported => Icons.web_asset_off_rounded,
+    DetectorState.permissionDenied => Icons.no_photography_rounded,
+    DetectorState.failed => Icons.videocam_off_rounded,
+  };
 
   Color get color => switch (this) {
-        DetectorState.starting => const Color(0xFF9E9E9E),
-        DetectorState.clear => const Color(0xFF4CD27A),
-        DetectorState.alert => const Color(0xFFFF4D4D),
-        DetectorState.unsupported => const Color(0xFFFFB74D),
-        DetectorState.permissionDenied => const Color(0xFFFFB74D),
-        DetectorState.failed => const Color(0xFFFFB74D),
-      };
+    DetectorState.starting => const Color(0xFF9E9E9E),
+    DetectorState.clear => const Color(0xFF4CD27A),
+    DetectorState.alert => const Color(0xFFFF4D4D),
+    DetectorState.unsupported => const Color(0xFFFFB74D),
+    DetectorState.permissionDenied => const Color(0xFFFFB74D),
+    DetectorState.failed => const Color(0xFFFFB74D),
+  };
 }
 
 class DetectorPage extends StatefulWidget {
@@ -395,14 +395,15 @@ class _TitleChip extends StatelessWidget {
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Icon(Icons.pets_rounded,
-              size: 18, color: Theme.of(context).colorScheme.primary),
+          Icon(
+            Icons.pets_rounded,
+            size: 18,
+            color: Theme.of(context).colorScheme.primary,
+          ),
           const SizedBox(width: 8),
           Text(
             'DeerDetector',
-            style: Theme.of(context)
-                .textTheme
-                .titleSmall
+            style: Theme.of(context).textTheme.titleSmall
                 ?.copyWith(fontWeight: FontWeight.w600),
           ),
         ],
@@ -485,9 +486,7 @@ class _StatusPanel extends StatelessWidget {
                 child: Text(
                   state.label,
                   key: ValueKey(state),
-                  style: Theme.of(context)
-                      .textTheme
-                      .headlineSmall
+                  style: Theme.of(context).textTheme.headlineSmall
                       ?.copyWith(fontWeight: FontWeight.w600),
                 ),
               ),
@@ -566,11 +565,7 @@ class GlassSurface extends StatelessWidget {
 }
 
 /// Builds a short sine-wave beep as an in-memory WAV, so no audio asset is needed.
-Uint8List _buildBeepWav({
-  int hz = 1000,
-  int ms = 180,
-  int sampleRate = 22050,
-}) {
+Uint8List _buildBeepWav({int hz = 1000, int ms = 180, int sampleRate = 22050}) {
   final n = sampleRate * ms ~/ 1000;
   final data = ByteData(44 + n * 2);
 

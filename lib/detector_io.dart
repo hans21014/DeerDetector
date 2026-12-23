@@ -22,7 +22,11 @@ class Detector {
 
   Future<void> load() async {
     final text = await rootBundle.loadString('assets/labels.txt');
-    _labels = text.split('\n').map((l) => l.trim()).where((l) => l.isNotEmpty).toList();
+    _labels = text
+        .split('\n')
+        .map((l) => l.trim())
+        .where((l) => l.isNotEmpty)
+        .toList();
     _interpreter?.close();
     _interpreter = await Interpreter.fromAsset('assets/model.tflite');
   }
@@ -47,7 +51,9 @@ class Detector {
         if (_history.length > _historySize) _history.removeAt(0);
         final smoothed = _history.reduce((a, b) => a + b) ~/ _history.length;
 
-        debugPrint('Label: ${_labels[best]}, Raw%: $percent, Smoothed%: $smoothed');
+        debugPrint(
+          'Label: ${_labels[best]}, Raw%: $percent, Smoothed%: $smoothed',
+        );
         onResult(smoothed > 75);
       } catch (e) {
         debugPrint('Inference failed: $e');
