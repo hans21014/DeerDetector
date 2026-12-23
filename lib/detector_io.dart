@@ -23,6 +23,7 @@ class Detector {
   Future<void> load() async {
     final text = await rootBundle.loadString('assets/labels.txt');
     _labels = text.split('\n').map((l) => l.trim()).where((l) => l.isNotEmpty).toList();
+    _interpreter?.close();
     _interpreter = await Interpreter.fromAsset('assets/model.tflite');
   }
 
@@ -107,5 +108,6 @@ class Detector {
   void close() {
     _interpreter?.close();
     _interpreter = null;
+    _history.clear();
   }
 }

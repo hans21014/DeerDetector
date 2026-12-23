@@ -6,10 +6,16 @@ import 'dart:ui';
 import 'package:audioplayers/audioplayers.dart';
 import 'package:camera/camera.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import 'detector_stub.dart' if (dart.library.io) 'detector_io.dart';
 
-void main() => runApp(const DeerDetectorApp());
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  // Detection assumes an upright portrait camera, so keep the UI in portrait.
+  await SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]);
+  runApp(const DeerDetectorApp());
+}
 
 class DeerDetectorApp extends StatelessWidget {
   const DeerDetectorApp({super.key});
@@ -43,7 +49,14 @@ ThemeData _buildTheme(Brightness brightness) {
   );
 }
 
-enum DetectorState { starting, clear, alert, unsupported, failed }
+enum DetectorState {
+  starting,
+  clear,
+  alert,
+  unsupported,
+  permissionDenied,
+  failed,
+}
 
 extension on DetectorState {
   String get label => switch (this) {
@@ -51,6 +64,8 @@ extension on DetectorState {
         DetectorState.clear => 'Clear',
         DetectorState.alert => 'Alert!',
         DetectorState.unsupported => 'Detection not supported on web',
+        DetectorState.permissionDenied =>
+          'Camera access is off. Allow it in Settings.',
         DetectorState.failed => 'Camera or model failed',
       };
 
@@ -59,6 +74,7 @@ extension on DetectorState {
         DetectorState.clear => Icons.check_circle_rounded,
         DetectorState.alert => Icons.warning_amber_rounded,
         DetectorState.unsupported => Icons.web_asset_off_rounded,
+        DetectorState.permissionDenied => Icons.no_photography_rounded,
         DetectorState.failed => Icons.videocam_off_rounded,
       };
 
@@ -67,6 +83,7 @@ extension on DetectorState {
         DetectorState.clear => const Color(0xFF4CD27A),
         DetectorState.alert => const Color(0xFFFF4D4D),
         DetectorState.unsupported => const Color(0xFFFFB74D),
+        DetectorState.permissionDenied => const Color(0xFFFFB74D),
         DetectorState.failed => const Color(0xFFFFB74D),
       };
 }
@@ -78,12 +95,20 @@ class DetectorPage extends StatefulWidget {
   State<DetectorPage> createState() => _DetectorPageState();
 }
 
-class _DetectorPageState extends State<DetectorPage> {
+class _DetectorPageState extends State<DetectorPage>
+    with WidgetsBindingObserver {
   final _detector = Detector();
   CameraController? _camera;
   DetectorState _state = DetectorState.starting;
 
-  final _player = AudioPlayer();
+  /// Bumped on every start and stop so that stale async work can bail out.
+  int _session = 0;
+
+  /// True while the app is in the background and the camera is released.
+  bool _suspended = false;
+
+  // The player is created on the first beep, not at startup.
+  AudioPlayer? _player;
   final _beep = _buildBeepWav();
   Timer? _beepTimer;
   bool _muted = false;
@@ -100,14 +125,35 @@ class _DetectorPageState extends State<DetectorPage> {
     } else if (!shouldBeep) {
       _beepTimer?.cancel();
       _beepTimer = null;
-      _player.stop();
+      _player?.stop();
     }
   }
 
+  AudioPlayer _createPlayer() {
+    final player = AudioPlayer();
+    // Let the alert play even when the iOS silent switch is on.
+    player
+        .setAudioContext(
+          AudioContext(
+            iOS: AudioContextIOS(
+              category: AVAudioSessionCategory.playback,
+              options: const {AVAudioSessionOptions.mixWithOthers},
+            ),
+          ),
+        )
+        .catchError((Object e) => debugPrint('DeerDetector audio context: $e'));
+    return player;
+  }
+
   void _playBeep() {
-    _player.play(BytesSource(_beep)).catchError((Object e) {
+    try {
+      _player ??= _createPlayer();
+      _player!.play(BytesSource(_beep)).catchError((Object e) {
+        debugPrint('DeerDetector beep: $e');
+      });
+    } catch (e) {
       debugPrint('DeerDetector beep: $e');
-    });
+    }
   }
 
   void _toggleMute() {
@@ -118,52 +164,119 @@ class _DetectorPageState extends State<DetectorPage> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _start();
   }
 
+  bool _isPermissionError(String code) =>
+      code == 'CameraAccessDenied' ||
+      code == 'CameraAccessDeniedWithoutPrompt' ||
+      code == 'CameraAccessRestricted';
+
   Future<void> _start() async {
+    final session = ++_session;
+    bool stale() => !mounted || session != _session;
+    CameraController? camera;
+
     try {
       final cameras = await availableCameras();
+      if (stale()) return;
       final back = cameras.firstWhere(
         (c) => c.lensDirection == CameraLensDirection.back,
         orElse: () => cameras.first,
       );
-      final camera = CameraController(
+      camera = CameraController(
         back,
         ResolutionPreset.medium,
         enableAudio: false,
         imageFormatGroup: _detector.imageFormat,
       );
       await camera.initialize();
-      if (!mounted) {
+      if (stale()) {
         await camera.dispose();
         return;
       }
       setState(() => _camera = camera);
 
       await _detector.load();
-      if (!mounted) return;
+      if (stale()) return;
       if (!_detector.supported) {
         setState(() => _state = DetectorState.unsupported);
         return;
       }
       await _detector.start(camera, (alert) {
-        if (!mounted) return;
+        if (stale()) return;
         setState(() {
           _state = alert ? DetectorState.alert : DetectorState.clear;
         });
         _syncBeep();
       });
+    } on CameraException catch (e) {
+      debugPrint('DeerDetector camera: ${e.code} ${e.description}');
+      await _discard(camera);
+      if (!stale()) {
+        setState(() {
+          _camera = null;
+          _state = _isPermissionError(e.code)
+              ? DetectorState.permissionDenied
+              : DetectorState.failed;
+        });
+      }
     } catch (e) {
       debugPrint('DeerDetector: $e');
-      if (mounted) setState(() => _state = DetectorState.failed);
+      await _discard(camera);
+      if (!stale()) {
+        setState(() {
+          _camera = null;
+          _state = DetectorState.failed;
+        });
+      }
+    }
+  }
+
+  Future<void> _discard(CameraController? camera) async {
+    if (camera == null) return;
+    try {
+      await camera.dispose();
+    } catch (e) {
+      debugPrint('DeerDetector dispose: $e');
+    }
+  }
+
+  /// Releases the camera and model and silences the beep.
+  Future<void> _stop() async {
+    _session++;
+    final camera = _camera;
+    if (mounted) {
+      setState(() {
+        _camera = null;
+        _state = DetectorState.starting;
+      });
+    }
+    _syncBeep();
+    await _discard(camera);
+    _detector.close();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // Only "paused" means the app left the screen. "inactive" also fires for
+    // permission dialogs, and restarting the camera then would break startup.
+    if (state == AppLifecycleState.paused && !_suspended) {
+      _suspended = true;
+      _stop();
+    } else if (state == AppLifecycleState.resumed && _suspended) {
+      _suspended = false;
+      _start();
     }
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _session++;
     _beepTimer?.cancel();
-    _player.dispose();
+    _player?.dispose();
     _camera?.dispose();
     _detector.close();
     super.dispose();
@@ -171,48 +284,58 @@ class _DetectorPageState extends State<DetectorPage> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      extendBody: true,
-      body: Stack(
-        fit: StackFit.expand,
-        children: [
-          _CameraBackdrop(camera: _camera),
-          // Soft scrim so glass and text stay legible over bright scenes.
-          const DecoratedBox(
-            decoration: BoxDecoration(
-              gradient: LinearGradient(
-                begin: Alignment.topCenter,
-                end: Alignment.bottomCenter,
-                colors: [Color(0x66000000), Color(0x00000000), Color(0x99000000)],
-                stops: [0, 0.4, 1],
+    return AnnotatedRegion<SystemUiOverlayStyle>(
+      value: SystemUiOverlayStyle.light.copyWith(
+        statusBarColor: Colors.transparent,
+        systemNavigationBarColor: Colors.transparent,
+      ),
+      child: Scaffold(
+        extendBody: true,
+        body: Stack(
+          fit: StackFit.expand,
+          children: [
+            _CameraBackdrop(camera: _camera, state: _state),
+            // Soft scrim so glass and text stay legible over bright scenes.
+            const DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  colors: [
+                    Color(0x66000000),
+                    Color(0x00000000),
+                    Color(0x99000000),
+                  ],
+                  stops: [0, 0.4, 1],
+                ),
               ),
             ),
-          ),
-          SafeArea(
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(20, 12, 20, 20),
-              child: Column(
-                children: [
-                  Row(
-                    children: [
-                      const _TitleChip(),
-                      const Spacer(),
-                      _GlassIconButton(
-                        icon: _muted
-                            ? Icons.volume_off_rounded
-                            : Icons.volume_up_rounded,
-                        tooltip: _muted ? 'Unmute alerts' : 'Mute alerts',
-                        onPressed: _toggleMute,
-                      ),
-                    ],
-                  ),
-                  const Spacer(),
-                  _StatusPanel(state: _state),
-                ],
+            SafeArea(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(20, 12, 20, 20),
+                child: Column(
+                  children: [
+                    Row(
+                      children: [
+                        const _TitleChip(),
+                        const Spacer(),
+                        _GlassIconButton(
+                          icon: _muted
+                              ? Icons.volume_off_rounded
+                              : Icons.volume_up_rounded,
+                          tooltip: _muted ? 'Unmute alerts' : 'Mute alerts',
+                          onPressed: _toggleMute,
+                        ),
+                      ],
+                    ),
+                    const Spacer(),
+                    _StatusPanel(state: _state),
+                  ],
+                ),
               ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -220,15 +343,29 @@ class _DetectorPageState extends State<DetectorPage> {
 
 /// Full-bleed camera preview, cropped to fill the screen.
 class _CameraBackdrop extends StatelessWidget {
-  const _CameraBackdrop({required this.camera});
+  const _CameraBackdrop({required this.camera, required this.state});
 
   final CameraController? camera;
+  final DetectorState state;
 
   @override
   Widget build(BuildContext context) {
     final cam = camera;
     if (cam == null || !cam.value.isInitialized) {
-      return const Center(child: CircularProgressIndicator());
+      // Spinner only while starting; errors get a static placeholder.
+      if (state == DetectorState.starting) {
+        return const Center(child: CircularProgressIndicator());
+      }
+      return ColoredBox(
+        color: const Color(0xFF0B1A12),
+        child: Center(
+          child: Icon(
+            state.icon,
+            size: 72,
+            color: state.color.withValues(alpha: 0.5),
+          ),
+        ),
+      );
     }
     final size = cam.value.previewSize;
     if (size == null) return CameraPreview(cam);
@@ -313,42 +450,50 @@ class _StatusPanel extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final color = state.color;
-    return GlassSurface(
-      radius: 32,
-      blur: 24,
-      tint: color,
-      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 18),
-      child: Row(
-        children: [
-          AnimatedContainer(
-            duration: const Duration(milliseconds: 300),
-            width: 48,
-            height: 48,
-            decoration: BoxDecoration(
-              shape: BoxShape.circle,
-              color: color.withValues(alpha: 0.25),
-              border: Border.all(color: color.withValues(alpha: 0.8), width: 1.5),
-            ),
-            child: AnimatedSwitcher(
-              duration: const Duration(milliseconds: 250),
-              child: Icon(state.icon, key: ValueKey(state), color: color),
-            ),
-          ),
-          const SizedBox(width: 16),
-          Expanded(
-            child: AnimatedSwitcher(
-              duration: const Duration(milliseconds: 250),
-              child: Text(
-                state.label,
-                key: ValueKey(state),
-                style: Theme.of(context)
-                    .textTheme
-                    .headlineSmall
-                    ?.copyWith(fontWeight: FontWeight.w600),
+    return Semantics(
+      liveRegion: true,
+      label: state.label,
+      excludeSemantics: true,
+      child: GlassSurface(
+        radius: 32,
+        blur: 24,
+        tint: color,
+        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 18),
+        child: Row(
+          children: [
+            AnimatedContainer(
+              duration: const Duration(milliseconds: 300),
+              width: 48,
+              height: 48,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: color.withValues(alpha: 0.25),
+                border: Border.all(
+                  color: color.withValues(alpha: 0.8),
+                  width: 1.5,
+                ),
+              ),
+              child: AnimatedSwitcher(
+                duration: const Duration(milliseconds: 250),
+                child: Icon(state.icon, key: ValueKey(state), color: color),
               ),
             ),
-          ),
-        ],
+            const SizedBox(width: 16),
+            Expanded(
+              child: AnimatedSwitcher(
+                duration: const Duration(milliseconds: 250),
+                child: Text(
+                  state.label,
+                  key: ValueKey(state),
+                  style: Theme.of(context)
+                      .textTheme
+                      .headlineSmall
+                      ?.copyWith(fontWeight: FontWeight.w600),
+                ),
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
