@@ -30,7 +30,11 @@ migrate_working_dir/
 .flutter-plugins-dependencies
 .pub-cache/
 .pub/
-/build/
+/build/*
+!/build/ios/
+/build/ios/*
+!/build/ios/ipa/
+!/build/ios/ipa/*.ipa
 /coverage/
 
 # Symbolication related
