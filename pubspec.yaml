@@ -62,8 +62,9 @@ flutter:
   # the material Icons class.
   uses-material-design: true
   assets:
-    - assets/model.tflite
-    - assets/labels.txt
+    # Whole folder, so model files are optional: yolo.tflite, model.tflite,
+    # labels.txt, yolo_labels.txt (and a stray .pt is detected and reported).
+    - assets/
 
   # To add assets to your application, add an assets section, like this:
   # assets:

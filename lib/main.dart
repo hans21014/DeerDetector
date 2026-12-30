@@ -8,6 +8,7 @@ import 'package:camera/camera.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import 'detection.dart';
 import 'detector_stub.dart' if (dart.library.io) 'detector_io.dart';
 
 Future<void> main() async {
@@ -55,6 +56,7 @@ enum DetectorState {
   alert,
   unsupported,
   permissionDenied,
+  modelProblem,
   failed,
 }
 
@@ -66,6 +68,7 @@ extension on DetectorState {
     DetectorState.unsupported => 'Detection not supported on web',
     DetectorState.permissionDenied =>
       'Camera access is off. Allow it in Settings.',
+    DetectorState.modelProblem => "Model can't be used",
     DetectorState.failed => 'Camera or model failed',
   };
 
@@ -75,6 +78,7 @@ extension on DetectorState {
     DetectorState.alert => Icons.warning_amber_rounded,
     DetectorState.unsupported => Icons.web_asset_off_rounded,
     DetectorState.permissionDenied => Icons.no_photography_rounded,
+    DetectorState.modelProblem => Icons.error_outline_rounded,
     DetectorState.failed => Icons.videocam_off_rounded,
   };
 
@@ -84,6 +88,7 @@ extension on DetectorState {
     DetectorState.alert => const Color(0xFFFF4D4D),
     DetectorState.unsupported => const Color(0xFFFFB74D),
     DetectorState.permissionDenied => const Color(0xFFFFB74D),
+    DetectorState.modelProblem => const Color(0xFFFFB74D),
     DetectorState.failed => const Color(0xFFFFB74D),
   };
 }
@@ -100,6 +105,10 @@ class _DetectorPageState extends State<DetectorPage>
   final _detector = Detector();
   CameraController? _camera;
   DetectorState _state = DetectorState.starting;
+
+  /// YOLO boxes for the latest frame, and the short text for the status panel.
+  List<Detection> _detections = const [];
+  String? _detail;
 
   /// Bumped on every start and stop so that stale async work can bail out.
   int _session = 0;
@@ -204,13 +213,25 @@ class _DetectorPageState extends State<DetectorPage>
         setState(() => _state = DetectorState.unsupported);
         return;
       }
-      await _detector.start(camera, (alert) {
+      await _detector.start(camera, (result) {
         if (stale()) return;
         setState(() {
-          _state = alert ? DetectorState.alert : DetectorState.clear;
+          _state = result.alert ? DetectorState.alert : DetectorState.clear;
+          _detections = result.detections;
+          _detail = result.detail;
         });
         _syncBeep();
       });
+    } on ModelProblem catch (e) {
+      // Keep the camera preview running and say what is wrong with the model.
+      debugPrint('DeerDetector model: ${e.message}');
+      if (!stale()) {
+        setState(() {
+          _state = DetectorState.modelProblem;
+          _detail = e.message;
+          _detections = const [];
+        });
+      }
     } on CameraException catch (e) {
       debugPrint('DeerDetector camera: ${e.code} ${e.description}');
       await _discard(camera);
@@ -251,6 +272,8 @@ class _DetectorPageState extends State<DetectorPage>
       setState(() {
         _camera = null;
         _state = DetectorState.starting;
+        _detections = const [];
+        _detail = null;
       });
     }
     _syncBeep();
@@ -282,8 +305,17 @@ class _DetectorPageState extends State<DetectorPage>
     super.dispose();
   }
 
+  /// The upright camera frame in portrait, used to place the boxes.
+  Size? get _frameSize {
+    final cam = _camera;
+    if (cam == null || !cam.value.isInitialized) return null;
+    final s = cam.value.previewSize;
+    return s == null ? null : Size(s.height, s.width);
+  }
+
   @override
   Widget build(BuildContext context) {
+    final frameSize = _frameSize;
     return AnnotatedRegion<SystemUiOverlayStyle>(
       value: SystemUiOverlayStyle.light.copyWith(
         statusBarColor: Colors.transparent,
@@ -310,6 +342,17 @@ class _DetectorPageState extends State<DetectorPage>
                 ),
               ),
             ),
+            if (frameSize != null && _detections.isNotEmpty)
+              Positioned.fill(
+                child: IgnorePointer(
+                  child: CustomPaint(
+                    painter: _DetectionPainter(
+                      detections: _detections,
+                      frameSize: frameSize,
+                    ),
+                  ),
+                ),
+              ),
             SafeArea(
               child: Padding(
                 padding: const EdgeInsets.fromLTRB(20, 12, 20, 20),
@@ -329,7 +372,7 @@ class _DetectorPageState extends State<DetectorPage>
                       ],
                     ),
                     const Spacer(),
-                    _StatusPanel(state: _state),
+                    _StatusPanel(state: _state, detail: _detail),
                   ],
                 ),
               ),
@@ -444,16 +487,20 @@ class _GlassIconButton extends StatelessWidget {
 }
 
 class _StatusPanel extends StatelessWidget {
-  const _StatusPanel({required this.state});
+  const _StatusPanel({required this.state, this.detail});
 
   final DetectorState state;
+
+  /// Second line, e.g. "Deer 87%" or what is wrong with the model.
+  final String? detail;
 
   @override
   Widget build(BuildContext context) {
     final color = state.color;
+    final textTheme = Theme.of(context).textTheme;
     return Semantics(
       liveRegion: true,
-      label: state.label,
+      label: detail == null ? state.label : '${state.label}. $detail',
       excludeSemantics: true,
       child: GlassSurface(
         radius: 32,
@@ -481,14 +528,33 @@ class _StatusPanel extends StatelessWidget {
             ),
             const SizedBox(width: 16),
             Expanded(
-              child: AnimatedSwitcher(
-                duration: const Duration(milliseconds: 250),
-                child: Text(
-                  state.label,
-                  key: ValueKey(state),
-                  style: Theme.of(context).textTheme.headlineSmall
-                      ?.copyWith(fontWeight: FontWeight.w600),
-                ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  AnimatedSwitcher(
+                    duration: const Duration(milliseconds: 250),
+                    child: Text(
+                      state.label,
+                      key: ValueKey(state),
+                      style: textTheme.headlineSmall?.copyWith(
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                  if (detail != null)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 2),
+                      child: Text(
+                        detail!,
+                        maxLines: 4,
+                        overflow: TextOverflow.ellipsis,
+                        style: textTheme.bodyMedium?.copyWith(
+                          color: Colors.white70,
+                        ),
+                      ),
+                    ),
+                ],
               ),
             ),
           ],
@@ -496,6 +562,77 @@ class _StatusPanel extends StatelessWidget {
       ),
     );
   }
+}
+
+/// Draws the YOLO boxes (blue) with a "Label 87%" tag on top of the preview.
+class _DetectionPainter extends CustomPainter {
+  _DetectionPainter({required this.detections, required this.frameSize});
+
+  final List<Detection> detections;
+
+  /// The upright camera frame in portrait, before it is scaled to the screen.
+  final Size frameSize;
+
+  static const _blue = Color(0xFF2F80FF);
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (frameSize.isEmpty) return;
+    // The preview is scaled to cover the screen and centered (BoxFit.cover).
+    final scale = math.max(
+      size.width / frameSize.width,
+      size.height / frameSize.height,
+    );
+    final dx = (size.width - frameSize.width * scale) / 2;
+    final dy = (size.height - frameSize.height * scale) / 2;
+
+    final stroke = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 3
+      ..color = _blue;
+    final fill = Paint()..color = _blue.withValues(alpha: 0.12);
+    final tagFill = Paint()..color = _blue;
+
+    for (final d in detections) {
+      final rect = Rect.fromLTRB(
+        dx + d.box.left * frameSize.width * scale,
+        dy + d.box.top * frameSize.height * scale,
+        dx + d.box.right * frameSize.width * scale,
+        dy + d.box.bottom * frameSize.height * scale,
+      );
+      if (rect.width < 2 || rect.height < 2) continue;
+
+      final box = RRect.fromRectAndRadius(rect, const Radius.circular(8));
+      canvas.drawRRect(box, fill);
+      canvas.drawRRect(box, stroke);
+
+      final text = TextPainter(
+        text: TextSpan(
+          text: '${d.label} ${(d.confidence * 100).round()}%',
+          style: const TextStyle(
+            color: Colors.white,
+            fontSize: 13,
+            fontWeight: FontWeight.w600,
+          ),
+        ),
+        textDirection: TextDirection.ltr,
+      )..layout();
+      final tagW = text.width + 14;
+      final tagH = text.height + 8;
+      // Above the box, or inside its top edge when there is no room.
+      final tagTop = rect.top - tagH < 0 ? rect.top : rect.top - tagH;
+      final tag = RRect.fromRectAndRadius(
+        Rect.fromLTWH(rect.left, tagTop, tagW, tagH),
+        const Radius.circular(8),
+      );
+      canvas.drawRRect(tag, tagFill);
+      text.paint(canvas, Offset(rect.left + 7, tagTop + 4));
+    }
+  }
+
+  @override
+  bool shouldRepaint(_DetectionPainter old) =>
+      old.detections != detections || old.frameSize != frameSize;
 }
 
 /// Frosted-glass surface: blurred backdrop, tinted gradient, bright edge
